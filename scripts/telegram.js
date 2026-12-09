@@ -19,7 +19,7 @@ try {
   if (e.code !== 'ENOENT') throw e;
 }
 
-const { ALLOWED_UPDATES, createApi, handleUpdate, webhookSecret } = require('../telegram/bot');
+const { ALLOWED_UPDATES, MINI_APP_URL, createApi, handleUpdate, webhookSecret } = require('../telegram/bot');
 const { createStore } = require('../telegram/store');
 
 // The bot's menu: kept short for small screens. /yesterday, /streak, /stats and
@@ -31,6 +31,17 @@ const COMMANDS = [
   { command: 'help', description: 'All commands' },
 ];
 
+// The menu button next to the message field opens the Mini App (the website
+// inside Telegram), so the game is one tap away whether or not widgets work.
+const MENU_BUTTON = { type: 'web_app', text: 'Play', web_app: { url: MINI_APP_URL } };
+
+function setupMenus(api) {
+  return Promise.all([
+    api('setMyCommands', { commands: COMMANDS }),
+    api('setChatMenuButton', { menu_button: MENU_BUTTON }),
+  ]);
+}
+
 function fail(msg) {
   console.error('telegram: ' + msg);
   process.exit(1);
@@ -39,7 +50,7 @@ function fail(msg) {
 async function poll(api) {
   const info = await api('getWebhookInfo', {});
   if (info.url) fail(`a webhook is set (${info.url}); long polling would fail. Remove it with: node scripts/telegram.js webhook --delete`);
-  await api('setMyCommands', { commands: COMMANDS });
+  await setupMenus(api);
   const store = createStore();
   const me = await api('getMe', {});
   console.log(`Polling as @${me.username} (store: ${store.kind}). Ctrl+C to stop.`);
@@ -94,7 +105,7 @@ async function webhook(api, base) {
   if (status === 503) fail(`${url} has no TELEGRAM_BOT_TOKEN. The webhook was not changed.`);
   if (status !== 200) fail(`${url} answered ${status} (redirect or not deployed?). The webhook was not changed.`);
   await api('setWebhook', { url, secret_token: secret, allowed_updates: ALLOWED_UPDATES });
-  await api('setMyCommands', { commands: COMMANDS });
+  await setupMenus(api);
   console.log(`✅ Webhook set to ${url} (secret: ${from})`);
 }
 

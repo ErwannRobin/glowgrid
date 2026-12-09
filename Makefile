@@ -37,10 +37,10 @@ telegram-preview: telegram ## Serve the Telegram widget with a local TelegramWid
 	@python3 -m http.server $(PORT) --bind 127.0.0.1
 
 test: telegram ## Run all tests (Telegram bot and web stats)
-	@node --test telegram/bot.test.js web/stats.test.js
+	@node --test telegram/bot.test.js telegram/webapp.test.js web/stats.test.js
 
 telegram-test: telegram ## Run the Telegram bot tests
-	@node --test telegram/bot.test.js
+	@node --test telegram/bot.test.js telegram/webapp.test.js
 
 telegram-poll: telegram ## Run the Telegram bot locally (needs TELEGRAM_BOT_TOKEN)
 	@node scripts/telegram.js poll

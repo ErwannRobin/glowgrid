@@ -14,6 +14,10 @@ const { currentDay, leaderboardText, parseLeaderboardMode, recordSolve } = requi
 const { parseStart, recordStart, recordWin, statsText } = require('./stats');
 
 const SITE_URL = 'https://glow-grid.erwann.app';
+// The website opened as a Telegram Mini App (telegram/webapp.js). Same page:
+// it detects Telegram from the launch data Telegram adds to the URL.
+const MINI_APP_URL = SITE_URL + '/';
+const playButton = text => ({ text, web_app: { url: MINI_APP_URL } });
 const WIDGET_HEIGHT = 440;
 
 let widgetHtml = null;
@@ -98,33 +102,29 @@ async function getRecord(store, userId) {
 }
 
 // Telegram turned HTML widgets off for bots (error INPUT_MEDIA_WIDGET_NOT_ALLOWED).
-// Until it is back, tell the player instead of failing silently.
+// Until it is back, the bot offers the full game as a Mini App instead: the
+// website inside Telegram, with the same streak, leaderboards and /stats.
 const WIDGET_DISABLED_ERROR = 'INPUT_MEDIA_WIDGET_NOT_ALLOWED';
-const WIDGET_DISABLED_TEXT = [
-  '🚧 The GlowGrid puzzle widget is temporarily unavailable.',
-  '',
-  'Telegram has turned off HTML widgets for bots. We are waiting for a fix on their side, and the puzzle will be back here as soon as it works again.',
-  '',
-  `In the meantime, play the same daily puzzle on the web: ${SITE_URL}`,
-].join('\n');
+const MINI_APP_TEXT = {
+  today: '✨ Today\'s GlowGrid puzzle is ready. Tap ▶️ Play to open it right here in Telegram: solves count for your /streak and the /leaderboard.',
+  archive: '📅 Tap ▶️ Play, then use ‹ above the grid to go back to past puzzles (up to 60 days back). Archive solves don\'t count for your streak.',
+};
 
-async function sendWidget(api, chatId, params) {
+async function sendWidget(api, chatId, params, miniAppText) {
   try {
     return await api('sendWidget', {
       chat_id: chatId,
       html: getWidgetHtml(),
       height: WIDGET_HEIGHT,
-      reply_markup: { inline_keyboard: [[{ text: 'Play on the web', url: SITE_URL }]] },
+      reply_markup: { inline_keyboard: [[playButton('Full game')]] },
       ...params,
     });
   } catch (e) {
     if (!String(e && e.message).includes(WIDGET_DISABLED_ERROR)) throw e;
-    console.error(e.message);
     return api('sendMessage', {
       chat_id: chatId,
-      text: WIDGET_DISABLED_TEXT,
-      link_preview_options: { is_disabled: true },
-      reply_markup: { inline_keyboard: [[{ text: 'Play on the web', url: SITE_URL }]] },
+      text: miniAppText,
+      reply_markup: { inline_keyboard: [[playButton('▶️ Play')]] },
     });
   }
 }
@@ -136,7 +136,7 @@ async function sendPuzzle(api, store, chatId, userId) {
     chat_data: rec ? JSON.stringify(rec) : '',
     allow_queries: true,
     caption: 'Light up all 25 cells. ON cells flip their + neighbours, OFF cells their × neighbours. A new puzzle every day, right here in this message.',
-  });
+  }, MINI_APP_TEXT.today);
 }
 
 // Past puzzles. Chat data gives the first day: {"d": YYYYMMDD}, or {"t": unix
@@ -147,7 +147,7 @@ function sendArchive(api, chatId, start) {
   return sendWidget(api, chatId, {
     chat_data: JSON.stringify(start),
     caption: `${first}. Use ‹ › to browse every puzzle since #1 (1 Jan 2025). Archive solves don't count for your streak.`,
-  });
+  }, MINI_APP_TEXT.archive);
 }
 
 const HELP = '/play — today\'s puzzle\n/yesterday — yesterday\'s puzzle\n/archive — past puzzles (/archive 497 or /archive 2026-10-05)\n/streak — your streak\n/leaderboard — today\'s best players and current streaks (/leaderboard_all for all time)\n/stats — players, games and win rate, today and all time\n/about — about GlowGrid\n\nThe puzzle message updates itself every day, so you can keep playing in the same one.';
@@ -210,6 +210,27 @@ async function onMessage(api, store, msg, now) {
   return api('sendMessage', { chat_id: chatId, text: HELP });
 }
 
+// A game of today's puzzle started (first move), from a widget or the Mini App
+async function recordGameStart(store, userId, ymd, now) {
+  if (!isPlausibleDay(ymd, now)) return;
+  try { await recordStart(store, userId, ymd); } catch (e) { console.error(e.message); }
+}
+
+// A solve of today's puzzle, from a widget or the Mini App. from: the Telegram
+// user. Returns the player's new streak record, or null for an implausible day.
+async function recordPlayerSolve(store, from, solve, now) {
+  if (!isPlausibleDay(solve.ymd, now)) return null;
+  const before = await getRecord(store, from.id);
+  const rec = nextRecord(before, solve.ymd);
+  if (!before || rec.l !== before.l) await store.set(storeKey(from.id), JSON.stringify(rec));
+  try {
+    await Promise.all([recordSolve(store, from, solve, rec, now), recordWin(store, from.id, solve.ymd)]);
+  } catch (e) {
+    console.error(e.message); // the streak is saved; don't fail the answer over the leaderboard or stats
+  }
+  return rec;
+}
+
 async function onWidgetQuery(api, store, q, now) {
   // "y": the "Yesterday's puzzle" button on today's win screen, same as /yesterday
   if (q.data === 'y') {
@@ -220,24 +241,12 @@ async function onWidgetQuery(api, store, q, now) {
   const start = parseStart(q.data);
   if (start) {
     await api('answerWidgetQuery', { widget_query_id: q.id });
-    if (isPlausibleDay(start, now)) {
-      try { await recordStart(store, q.from.id, start); } catch (e) { console.error(e.message); }
-    }
-    return;
+    return recordGameStart(store, q.from.id, start, now);
   }
   const solve = parseSolve(q.data);
-  if (!solve || !isPlausibleDay(solve.ymd, now)) {
-    return api('answerWidgetQuery', { widget_query_id: q.id });
-  }
-  const before = await getRecord(store, q.from.id);
-  const rec = nextRecord(before, solve.ymd);
+  const rec = solve && await recordPlayerSolve(store, q.from, solve, now);
+  if (!rec) return api('answerWidgetQuery', { widget_query_id: q.id });
   const data = JSON.stringify(rec);
-  if (!before || rec.l !== before.l) await store.set(storeKey(q.from.id), data);
-  try {
-    await Promise.all([recordSolve(store, q.from, solve, rec, now), recordWin(store, q.from.id, solve.ymd)]);
-  } catch (e) {
-    console.error(e.message); // the streak is saved; don't fail the answer over the leaderboard or stats
-  }
   // Answer first (15 s deadline), then persist the record in the message
   await api('answerWidgetQuery', { widget_query_id: q.id, data });
   if (q.chat && q.message_id) {
@@ -259,6 +268,6 @@ async function handleUpdate(update, { api, store, now = new Date() }) {
 const ALLOWED_UPDATES = ['message', 'widget_query', 'shared_widget_query'];
 
 module.exports = {
-  ALLOWED_UPDATES, createApi, getWidgetHtml, handleUpdate, webhookSecret,
+  ALLOWED_UPDATES, MINI_APP_URL, createApi, getWidgetHtml, handleUpdate, recordGameStart, recordPlayerSolve, webhookSecret,
   isPlausibleDay, nextRecord, parseArchiveDay, parseSolve, puzzleNumberFromYmd, shiftYmd, utcYmd,
 };
