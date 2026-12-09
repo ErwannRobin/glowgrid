@@ -47,7 +47,7 @@ Single HTML file. No frameworks, no build step, no dependencies.
 - [Sound Design](docs/sound-design.md) — how tile frequencies, sound types, and the audio pipeline work
 - [Replay URL Encoding](docs/replay-url-encoding.md) — how puzzle solutions are encoded in shareable URLs
 - [YouTube Playables](docs/youtube-playables.md) — the Playables build, SDK integration and requirement checklist
-- [Telegram Widget](docs/telegram-widget.md) — the 4 KB in-chat version, the bot, and how to deploy it
+- [Telegram Widget](docs/telegram-widget.md) — the 4 KB in-chat version, the Mini App, the bot, and how to deploy it
 
 ## URL Parameters
 
@@ -85,8 +85,10 @@ telegram/
   bot.js             # Bot logic: sends the widget, keeps streaks
   store.js           # Streak storage (Upstash Redis or in-memory)
   minify.js          # Widget minifier shared by the build and the bot
+  webapp.js          # Mini App: checks Telegram's signed initData, records solves
 api/
   telegram.js        # Vercel webhook for the Telegram bot
+  telegram-app.js    # Telegram Mini App starts and solves (signed initData)
 docs/
   sound-design.md    # Sound system documentation
 ```

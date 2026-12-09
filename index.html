@@ -1564,7 +1564,67 @@ function unsolvedPuzzleCount() {
   return n;
 }
 
-// web-only: anonymous play statistics (POST /api/stats, see web/stats.js).
+// web-only: Telegram Mini App and anonymous play statistics.
+//
+// Telegram Mini App: the GlowGrid bot opens this page inside Telegram, which
+// adds signed launch data to the URL (#tgWebAppData=…). It is kept for the tab
+// (the URL changes after a win) and sent with each start and solve of today's
+// puzzle to POST /api/telegram-app, which counts them for the bot's streak,
+// leaderboards and /stats (telegram/webapp.js) instead of the web stats.
+const TG_INIT_DATA = (() => {
+  let data = null;
+  try { data = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData'); } catch (_) {}
+  try {
+    if (data) sessionStorage.setItem('glowgrid-tg-init', data);
+    else data = sessionStorage.getItem('glowgrid-tg-init');
+  } catch (_) {}
+  return data || '';
+})();
+
+function tgApp() {
+  return TG_INIT_DATA && window.Telegram && Telegram.WebApp && Telegram.WebApp.initData !== undefined ? Telegram.WebApp : null;
+}
+
+if (TG_INIT_DATA) {
+  const s = document.createElement('script');
+  s.src = 'https://telegram.org/js/telegram-web-app.js';
+  s.onload = () => {
+    const tg = tgApp();
+    if (!tg) return;
+    try {
+      tg.ready();
+      tg.expand();
+      tg.setHeaderColor('#0a0f1e');
+      tg.setBackgroundColor('#0a0f1e');
+      // Taps on the grid shouldn't drag the app closed
+      if (tg.isVersionAtLeast('7.7')) tg.disableVerticalSwipes();
+    } catch (_) {}
+  };
+  document.head.appendChild(s);
+}
+
+// Telegram's haptics (navigator.vibrate is missing in its iOS web view).
+// Returns false outside Telegram.
+function tgHaptic(kind) {
+  const tg = tgApp();
+  if (!tg || !tg.HapticFeedback) return false;
+  try {
+    if (kind === 'success') tg.HapticFeedback.notificationOccurred('success');
+    else tg.HapticFeedback.impactOccurred('light');
+  } catch (_) {}
+  return true;
+}
+
+function postTelegram(event) {
+  return fetch('/api/telegram-app', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...event, initData: TG_INIT_DATA }),
+    keepalive: true,
+  }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+}
+
+// Anonymous play statistics (POST /api/stats, see web/stats.js).
 // Only today's puzzle is reported, and nothing identifies the player: the
 // browser just remembers the last day it was counted as a player.
 
@@ -1588,6 +1648,7 @@ function postStats(event) {
 function reportGameStart() {
   if (isSongMode || currentDateKey !== todayKey()) return;
   const d = statsDay();
+  if (TG_INIT_DATA) return postTelegram({ e: 's', d });
   const first = _lsGet(STATS_PLAYED_KEY) !== String(d);
   _lsSet(STATS_PLAYED_KEY, String(d));
   postStats({ e: 's', d, f: first ? 1 : 0 });
@@ -1596,6 +1657,17 @@ function reportGameStart() {
 function reportWin(firstSolve) {
   if (isSongMode || currentDateKey !== todayKey()) return;
   const seq = ++_statsWinSeq;
+  if (TG_INIT_DATA) {
+    tgHaptic('success');
+    return postTelegram({ e: 'w', d: statsDay(), m: moves }).then(rec => {
+      const overlay = document.getElementById('win-overlay');
+      if (!rec || !rec.s || seq !== _statsWinSeq || !overlay.classList.contains('visible')) return;
+      const el = document.getElementById('win-community');
+      el.textContent = `🔥 Telegram streak: ${rec.s} · best ${rec.b} · /leaderboard in the bot`;
+      el.style.display = '';
+      fitWinCard();
+    });
+  }
   postStats({ e: 'w', d: statsDay(), m: moves, f: firstSolve ? 1 : 0 }).then(s => {
     const overlay = document.getElementById('win-overlay');
     if (!s || !s.players || seq !== _statsWinSeq || !overlay.classList.contains('visible')) return;
@@ -2193,6 +2265,7 @@ function _ensureHapticDOM() {
 
 function hapticImpact() {
   if (!save.haptics) return;
+  if (typeof tgHaptic === 'function' && tgHaptic()) return;
   if (navigator.vibrate) {
     navigator.vibrate(8);
     return;

@@ -31,13 +31,15 @@ The widget plays the current day's puzzle (player's local date, like the website
 | `telegram/bot.js` | Bot logic: commands, `sendWidget`, solve queries, streaks |
 | `telegram/leaderboard.js` | `/leaderboard`: daily moves, streak and win rankings |
 | `telegram/stats.js` | `/stats`: players, games and win rate |
+| `telegram/webapp.js` | Mini App: checks `initData`, records starts and solves |
 | `telegram/dates.js` | YYYYMMDD dates and puzzle numbers |
 | `telegram/store.js` | Storage (strings, sorted sets, hashes): Upstash Redis REST, or in-memory |
 | `api/telegram.js` | Vercel webhook (`POST /api/telegram`) |
+| `api/telegram-app.js` | Mini App events (`POST /api/telegram-app`) |
 | `scripts/build-telegram-widget.js` | Builds `dist/telegram/` and checks the limits |
 | `scripts/telegram.js` | CLI: `poll` (local bot), `webhook <url>`, `info` |
 | `scripts/telegram-widget-mock.js` | `window.TelegramWidget` stand-in for the local preview |
-| `telegram/bot.test.js` | Bot tests (`node --test`) |
+| `telegram/bot.test.js`, `telegram/webapp.test.js` | Bot and Mini App tests (`node --test`) |
 
 ## Build and preview
 
@@ -124,7 +126,7 @@ The bot trusts the client's "solved" claim, like the website trusts its own `loc
 
    It uses `TELEGRAM_WEBHOOK_BASE_URL`; pass `URL=https://...` to target another deployment once.
 
-   This calls `setWebhook` with `allowed_updates` including `widget_query`, and registers the menu commands `/play`, `/archive`, `/leaderboard` and `/help` (`COMMANDS` in `scripts/telegram.js`; kept short for phones, so `/yesterday`, `/streak`, `/stats`, `/about` and `/leaderboard_all` are left out but listed in `/help` and linked from other replies; run it again after changing it). Check it with `node scripts/telegram.js info`. Before switching, it sends an empty update to the deployment and stops without changing anything if the deployment rejects the secret (for example, a `TELEGRAM_WEBHOOK_SECRET` is still set on Vercel).
+   This calls `setWebhook` with `allowed_updates` including `widget_query`, and sets the menu button to the Mini App and registers the menu commands `/play`, `/archive`, `/leaderboard` and `/help` (`COMMANDS` in `scripts/telegram.js`; kept short for phones, so `/yesterday`, `/streak`, `/stats`, `/about` and `/leaderboard_all` are left out but listed in `/help` and linked from other replies; run it again after changing it). Check it with `node scripts/telegram.js info`. Before switching, it sends an empty update to the deployment and stops without changing anything if the deployment rejects the secret (for example, a `TELEGRAM_WEBHOOK_SECRET` is still set on Vercel).
 
 `vercel.json` adds `telegram/widget.html` to the function bundle; the bot minifies it on cold start.
 
@@ -136,8 +138,19 @@ make telegram-poll   # token from .env
 
 Runs the bot with long polling and an in-memory store. Telegram refuses long polling while a webhook is set: remove it with `node scripts/telegram.js webhook --delete` (and set it again afterwards).
 
+## Mini App
+
+The website itself also runs inside Telegram as a [Mini App](https://core.telegram.org/bots/webapps): the full game (sound, hints, songs, the last 60 days of puzzles), opened in Telegram's web view. It is how GlowGrid is played in Telegram while widgets are disabled (see below).
+
+- **Entry points.** The bot's menu button (left of the message field) is "Play" and opens the Mini App (`setChatMenuButton`, set by `make telegram-webhook`). When `sendWidget` fails with `INPUT_MEDIA_WIDGET_NOT_ALLOWED`, `/play`, `/yesterday`, `/archive` and the widget's "Yesterday" button answer with a message and a "▶️ Play" `web_app` button instead. Widget messages carry a "Full game" button that opens it too.
+- **Detection.** Telegram opens `https://glow-grid.erwann.app/` with signed launch data in the URL hash (`#tgWebAppData=…`). `index.html` keeps it in `sessionStorage` for the tab and loads `telegram-web-app.js` (only then) to call `ready()`, `expand()`, set the header and background colors and disable swipe-to-close. Haptics go through `Telegram.WebApp.HapticFeedback` (iOS's web view has no `navigator.vibrate`).
+- **Streaks.** For today's puzzle, the page posts the first move of a game (`{e: "s", d}`) and a solve (`{e: "w", d, m}`) with its `initData` to `POST /api/telegram-app`. The server checks the signature (HMAC-SHA256 keyed with `HMAC-SHA256("WebAppData", bot token)`) and that the data is less than 24 h old, then records the event exactly like a widget's `s…` / `w…` request: same streak record, leaderboards and `/stats`. A solve answers with the streak record, shown on the win screen. Inside Telegram the page doesn't post to the web stats (`/api/stats`), so a game isn't counted twice.
+- Archive solves and song challenges are not reported, as on the website.
+
+No BotFather setup is needed for the menu and inline buttons. Optionally, set the bot's **Main Mini App** in @BotFather (Bot Settings → Configure Mini App, URL `https://glow-grid.erwann.app/`) to get an "Open" button on the bot's profile and in search.
+
 ## Current Telegram limitations
 
 - In production, widgets can be sent **only to private chats** with the bot, and those messages are protected: they **can't be forwarded**. Groups, inline mode and forwarding work only on Telegram's test server for now, so there is no in-Telegram sharing yet.
-- **Widgets are currently disabled by Telegram for bots**: `sendWidget` fails with `INPUT_MEDIA_WIDGET_NOT_ALLOWED`. `sendWidget()` in `telegram/bot.js` catches this error and replies with a plain message ("temporarily unavailable, waiting for a fix on Telegram's side") plus a link to the website. Other errors are still thrown. Nothing to change when Telegram fixes it: the widget is sent again as soon as the call succeeds.
+- **Widgets are currently disabled by Telegram for bots**: `sendWidget` fails with `INPUT_MEDIA_WIDGET_NOT_ALLOWED`. `sendWidget()` in `telegram/bot.js` catches this error and replies with a message and a button that opens the [Mini App](#mini-app). Other errors are still thrown. Nothing to change when Telegram fixes it: the widget is sent again as soon as the call succeeds.
 - Widget payments use a TON wallet (`TelegramWidget.wallet`), not Telegram Stars. GlowGrid doesn't use them.

@@ -171,24 +171,28 @@ function widgetDisabledApi() {
   return { api, calls };
 }
 
-test('/play answers with a "temporarily unavailable" message when Telegram refuses widgets', async () => {
+const MINI_APP_BUTTON = { text: '▶️ Play', web_app: { url: 'https://glow-grid.erwann.app/' } };
+
+test('/play offers the Mini App when Telegram refuses widgets', async () => {
   const { api, calls } = widgetDisabledApi();
   await handleUpdate({ message: { text: '/play', chat: { id: 7 }, from: { id: 7 } } }, { api, store: createMemoryStore() });
   assert.deepEqual(calls.map(c => c.method), ['sendWidget', 'sendMessage']);
   assert.equal(calls[1].params.chat_id, 7);
-  assert.match(calls[1].params.text, /temporarily unavailable/);
-  assert.match(calls[1].params.text, /waiting for a fix/);
+  assert.match(calls[1].params.text, /Today's GlowGrid puzzle/);
+  assert.deepEqual(calls[1].params.reply_markup, { inline_keyboard: [[MINI_APP_BUTTON]] });
 });
 
-test('/yesterday and the "y" button also fall back to the message', async () => {
+test('/yesterday and the "y" button also fall back to the Mini App', async () => {
   for (const update of [
     { message: { text: '/yesterday', chat: { id: 7 }, from: { id: 7 } } },
     { widget_query: { id: 'q1', data: 'y', from: { id: 7 }, chat: { id: 7 }, message_id: 3 } },
   ]) {
     const { api, calls } = widgetDisabledApi();
     await handleUpdate(update, { api, store: createMemoryStore() });
-    assert.equal(calls[calls.length - 1].method, 'sendMessage');
-    assert.match(calls[calls.length - 1].params.text, /temporarily unavailable/);
+    const last = calls[calls.length - 1];
+    assert.equal(last.method, 'sendMessage');
+    assert.match(last.params.text, /past puzzles/);
+    assert.deepEqual(last.params.reply_markup, { inline_keyboard: [[MINI_APP_BUTTON]] });
   }
 });
 
